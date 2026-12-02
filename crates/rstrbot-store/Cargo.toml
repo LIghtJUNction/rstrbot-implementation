@@ -7,7 +7,7 @@ license = "MIT"
 
 [dependencies]
 argon2 = "0.5"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+jiff = { version = "1.0.1", default-features = false, features = ["std"] }
 futures-util = "0.3"
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }

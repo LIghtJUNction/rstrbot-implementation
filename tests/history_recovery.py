@@ -62,6 +62,11 @@ def exercise(binary, report):
             historical_count = 10_025
             query = "INSERT INTO resources (id,workspace_id,owner_id,kind,visibility,version,data,created_at,updated_at) VALUES (?,?,?,?,?,1,?,?,?)"
 
+            def historical_id(kind, index):
+                if kind == "runs":
+                    return f"00000000-0000-4000-8000-{index:012x}"
+                return f"history-{kind}-{index:05d}"
+
             def row(kind, identifier, data):
                 return (identifier, workspace, user, kind, "private", json.dumps(data), timestamp, timestamp)
 
@@ -72,9 +77,10 @@ def exercise(binary, report):
                         data.update(conversation_id=conversation["id"], generation=0, content="history")
                     elif kind == "schedules":
                         data = dict(schedule_template["data"], status="completed", enabled=False)
-                    database.executemany(query, (row(kind, f"history-{kind}-{index:05d}", data)
+                    database.executemany(query, (row(kind, historical_id(kind, index), data)
                                                 for index in range(historical_count)))
-                pending_run = "zz-recovery-pending-run"
+                # Sort the unfinished run after all tied historical UUIDs.
+                pending_run = "00000000-0000-4000-8001-000000000000"
                 database.execute(query, row("runs", pending_run, {
                     "status": "running", "conversation_id": conversation["id"],
                     "generation": 0, "content": "partial", "cost_microusd": None,
@@ -111,7 +117,10 @@ def exercise(binary, report):
                 assert database.execute("SELECT COUNT(*) FROM operations").fetchone()[0] == operations_before
                 assert database.execute("SELECT COUNT(*) FROM resources WHERE kind='runs'").fetchone()[0] == historical_count + 2
                 for kind in ("runs", "deliveries", "schedules"):
-                    count = database.execute("SELECT COUNT(*) FROM resources WHERE kind=? AND id LIKE 'history-%'", (kind,)).fetchone()[0]
+                    count = database.execute(
+                        "SELECT COUNT(*) FROM resources WHERE kind=? AND id BETWEEN ? AND ?",
+                        (kind, historical_id(kind, 0), historical_id(kind, historical_count - 1)),
+                    ).fetchone()[0]
                     assert count == historical_count, (kind, count)
             report["checks"].append("valid in-flight schedules beyond the old limit retain their original claim and parameters; all history remains and no new operation or run is admitted")
             assert client.get(base + '/conversations/' + conversation['id'] + '/messages')['items'] == before_messages

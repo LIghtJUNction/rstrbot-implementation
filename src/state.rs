@@ -346,7 +346,7 @@ impl Bootstrap {
             .iter()
             .zip(actual.iter())
             .fold(0u8, |a, (x, y)| a | (x ^ y));
-        !self.token.is_empty() && chrono::Utc::now().timestamp() < self.expires_at && different == 0
+        !self.token.is_empty() && rstrbot_store::now() < self.expires_at && different == 0
     }
 }
 #[derive(Clone)]
@@ -385,7 +385,7 @@ impl AppState {
             } else {
                 hex::encode(random)
             },
-            expires_at: chrono::Utc::now().timestamp() + 900,
+            expires_at: rstrbot_store::now() + 900,
         };
         if !initialized {
             atomic_private_write(

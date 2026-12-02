@@ -29,7 +29,7 @@ pub async fn heartbeat(state: AppState) {
             _=state.shutdown.cancelled()=>break,
             _=tick.tick()=>{
                 let active=state.runs.lock().await.len();
-                let payload=serde_json::json!({"observed_at":chrono::Utc::now().timestamp(),"active_runs":active}).to_string();
+                let payload=serde_json::json!({"observed_at":rstrbot_store::now(),"active_runs":active}).to_string();
                 let operation=async {
                     let mut connection=client.get_multiplexed_async_connection().await?;
                     connection.set_ex::<_,_,()>(&key,&payload,15).await?;

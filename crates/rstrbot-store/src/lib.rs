@@ -425,7 +425,8 @@ impl Store {
 }
 
 pub fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    let timestamp = jiff::Timestamp::now();
+    timestamp.as_second() - i64::from(timestamp.subsec_nanosecond() < 0)
 }
 fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()

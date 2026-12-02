@@ -117,7 +117,7 @@ pub async fn send(
         let mut data = receipt.data;
         data["status"] = json!("not_sent");
         data["delivery"] = json!("not_sent");
-        data["finished_at"] = json!(chrono::Utc::now().timestamp());
+        data["finished_at"] = json!(rstrbot_store::now());
         data["error"] = json!({"code":error.code,"message":error.message});
         let blocked = db
             .internal_update_resource(&receipt.id, receipt.version, data)
@@ -198,7 +198,7 @@ pub async fn send(
             data["error"] = json!({"code":error.code,"message":"Delivery may have reached the destination; reconcile before creating another send"});
         }
     }
-    data["finished_at"] = json!(chrono::Utc::now().timestamp());
+    data["finished_at"] = json!(rstrbot_store::now());
     let receipt = db
         .internal_update_resource(&receipt.id, pending.version, data)
         .await?;

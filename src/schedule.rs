@@ -4,12 +4,19 @@ use crate::{
     engine::{self, ChatRequest},
     state::{AppError, AppState},
 };
-use chrono::{DateTime, TimeZone, Utc};
-use chrono_tz::Tz;
-use cron::Schedule;
+use croner::{
+    Cron,
+    parser::{CronParser, Seconds, Year},
+};
+use jiff::{
+    Timestamp,
+    tz::{AmbiguousOffset, TimeZone},
+};
 use rstrbot_store::{Resource, Role, Store, User};
 use serde_json::{Value, json};
-use std::{str::FromStr, time::Duration};
+use std::time::Duration;
+
+mod cron_fields;
 
 const MISFIRE_GRACE_SECONDS: i64 = 30;
 const MAX_DISPATCHES_PER_TICK: usize = 4;
@@ -35,17 +42,64 @@ fn required<'a>(data: &'a Value, key: &str, limit: usize) -> Result<&'a str, App
             ))
         })
 }
+fn rfc3339(text: &str) -> Option<Timestamp> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b'T' | b't' | b' ')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    for (start, end) in [(0, 4), (5, 7), (8, 10), (11, 13), (14, 16), (17, 19)] {
+        if !bytes[start..end].iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+    }
+    let (fraction, offset) = if let Some(rest) = text[19..].strip_prefix('.') {
+        let count = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if count == 0 {
+            return None;
+        }
+        (&rest[..count], &rest[count..])
+    } else {
+        ("", &text[19..])
+    };
+    if !offset.eq_ignore_ascii_case("Z") {
+        let bytes = offset.as_bytes();
+        if bytes.len() != 6
+            || !matches!(bytes[0], b'+' | b'-')
+            || bytes[3] != b':'
+            || !bytes[1..3].iter().all(u8::is_ascii_digit)
+            || !bytes[4..6].iter().all(u8::is_ascii_digit)
+            || offset[1..3].parse::<u8>().ok()? > 23
+        {
+            return None;
+        }
+    }
+    // Keep the existing RFC3339 grammar and precision instead of accepting
+    // Temporal's shorter times, zone annotations or extended offsets.
+    if fraction.len() > 9 {
+        format!("{}.{}{}", &text[..19], &fraction[..9], offset)
+            .parse()
+            .ok()
+    } else {
+        text.parse().ok()
+    }
+}
+
 fn timestamp(value: &Value) -> Result<i64, AppError> {
     let seconds = if let Some(seconds) = value.as_i64() {
         seconds
     } else if let Some(text) = value.as_str() {
-        DateTime::parse_from_rfc3339(text)
-            .map_err(|_| {
-                AppError::bad_request(
-                    "Timestamp requires Unix seconds or RFC3339 with an explicit offset",
-                )
-            })?
-            .timestamp()
+        let parsed = rfc3339(text).ok_or_else(|| {
+            AppError::bad_request(
+                "Timestamp requires Unix seconds or RFC3339 with an explicit offset",
+            )
+        })?;
+        parsed.as_second() - i64::from(parsed.subsec_nanosecond() < 0)
     } else {
         return Err(AppError::bad_request(
             "Timestamp requires Unix seconds or RFC3339",
@@ -58,7 +112,7 @@ fn timestamp(value: &Value) -> Result<i64, AppError> {
     }
     Ok(seconds)
 }
-fn calendar(data: &Value) -> Result<(Schedule, Tz), AppError> {
+fn calendar(data: &Value) -> Result<(Cron, TimeZone), AppError> {
     let expression = required(data, "cron", 128)?;
     let fields: Vec<&str> = expression.split_whitespace().collect();
     if !(6..=7).contains(&fields.len())
@@ -70,9 +124,17 @@ fn calendar(data: &Value) -> Result<(Schedule, Tz), AppError> {
             "Calendar schedules need six or seven fields and one fixed second (0–59); maximum frequency is once a minute",
         ));
     }
-    let schedule = Schedule::from_str(expression)
+    let normalized = cron_fields::normalize(&fields)
+        .ok_or_else(|| AppError::bad_request("Invalid calendar expression"))?;
+    let schedule = CronParser::builder()
+        .seconds(Seconds::Required)
+        .year(Year::Required)
+        .dom_and_dow(true)
+        .alternative_weekdays(true)
+        .build()
+        .parse(&normalized)
         .map_err(|_| AppError::bad_request("Invalid calendar expression"))?;
-    let zone = Tz::from_str(required(data, "timezone", 100)?)
+    let zone = TimeZone::get(required(data, "timezone", 100)?)
         .map_err(|_| AppError::bad_request("Use a valid IANA time zone, such as Asia/Taipei"))?;
     Ok((schedule, zone))
 }
@@ -122,24 +184,29 @@ pub fn next_due(data: &Value, now: i64) -> Result<Option<i64>, AppError> {
         }
         "cron" => {
             let (schedule, zone) = calendar(data)?;
-            let now = DateTime::<Utc>::from_timestamp(now, 0)
-                .ok_or_else(|| AppError::bad_request("Invalid reference timestamp"))?;
-            let local = now.with_timezone(&zone);
-            // The expression allows only one second per minute. The bound
-            // covers even unusually large historical timezone folds.
-            for candidate in schedule.after(&local).take(2_882) {
-                if candidate.timestamp() <= now.timestamp() {
+            let now = Timestamp::from_second(now)
+                .map_err(|_| AppError::bad_request("Invalid reference timestamp"))?;
+            let local = zone.to_datetime(now);
+            // Search wall-clock times so a DST gap is skipped instead of
+            // being moved to the end of the gap. At most one candidate exists
+            // per minute; the bound covers even historical day-long changes.
+            let mut candidates = schedule.iter_after(local);
+            for candidate in candidates.by_ref().take(2_882) {
+                let ambiguous = zone.to_ambiguous_timestamp(candidate);
+                if matches!(ambiguous.offset(), AmbiguousOffset::Gap { .. }) {
                     continue;
                 }
-                if zone
-                    .from_local_datetime(&candidate.naive_local())
-                    .earliest()
-                    .is_some_and(|first| first.timestamp() == candidate.timestamp())
-                {
-                    return Ok(Some(candidate.timestamp()));
+                let first = ambiguous
+                    .earlier()
+                    .map_err(|_| AppError::bad_request("Invalid calendar timestamp"))?;
+                if first > now {
+                    return Ok(Some(first.as_second()));
                 }
             }
-            Ok(None)
+            match candidates.last_error() {
+                Some(croner::CronError::TimeSearchLimitExceeded) | None => Ok(None),
+                Some(_) => Err(AppError::bad_request("Invalid calendar timestamp")),
+            }
         }
         _ => Err(AppError::bad_request(
             "schedule_type must be once, interval or cron",
@@ -596,7 +663,7 @@ pub fn protected_fields() -> &'static [&'static str] {
 mod tests {
     use super::*;
     fn utc(text: &str) -> i64 {
-        DateTime::parse_from_rfc3339(text).unwrap().timestamp()
+        text.parse::<Timestamp>().unwrap().as_second()
     }
     #[test]
     fn intervals_keep_their_anchor_and_skip_missed_slots() {
@@ -654,6 +721,198 @@ mod tests {
             .is_err()
         );
     }
+    #[test]
+    fn timestamps_keep_rfc3339_offsets_precision_and_bounds() {
+        for (text, expected) in [
+            ("1970-01-01T00:00:00Z", 0),
+            ("1970-01-01t08:00:00+08:00", 0),
+            ("1970-01-01 00:00:00.999999999999z", 0),
+            ("1970-01-01T00:00:00-00:00", 0),
+            ("2016-12-31T23:59:60Z", 1_483_228_799),
+            ("2016-12-31T23:59:60.999999999999Z", 1_483_228_799),
+            ("2017-01-01T07:59:60+08:00", 1_483_228_799),
+            ("2026-01-01T00:00:60Z", 1_767_225_659),
+            ("2100-01-01T00:00:00.999Z", 4_102_444_800),
+        ] {
+            assert_eq!(timestamp(&json!(text)).unwrap(), expected, "{text}");
+        }
+        for text in [
+            "1969-12-31T23:59:59.999999999Z",
+            "1969-12-31T23:59:60.999Z",
+            "2100-01-01T00:00:01Z",
+            "2026-12-02T00:00:00",
+            "2026-12-02T00:00Z",
+            "2026-12-02T00:00:00+08",
+            "2026-12-02T00:00:00+0800",
+            "2026-12-02T00:00:00+24:00",
+            "2026-12-02T00:00:00Z[UTC]",
+            "2026-12-02X00:00:00Z",
+            "2026-12-02T00:00:00.Z",
+        ] {
+            assert!(timestamp(&json!(text)).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn calendar_keeps_sunday_numbering_and_conjunctive_day_fields() {
+        for day in ["1", "SUN", "Sunday"] {
+            let data = json!({
+                "schedule_type": "cron",
+                "cron": format!("0 0 9 * * {day}"),
+                "timezone": "UTC"
+            });
+            assert_eq!(
+                next_due(&data, utc("2026-10-31T12:00:00Z")).unwrap(),
+                Some(utc("2026-11-01T09:00:00Z")),
+                "{day}"
+            );
+        }
+        let both = json!({
+            "schedule_type": "cron", "cron": "0 0 9 1 * MON", "timezone": "UTC"
+        });
+        assert_eq!(
+            next_due(&both, utc("2026-11-01T00:00:00Z")).unwrap(),
+            Some(utc("2027-02-01T09:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn calendar_keeps_steps_full_names_and_fixed_seconds() {
+        let stepped = json!({
+            "schedule_type": "cron", "cron": "7 5/20 9 * * *", "timezone": "UTC"
+        });
+        let mut cursor = utc("2026-12-02T09:05:07Z");
+        for expected in [
+            "2026-12-02T09:25:07Z",
+            "2026-12-02T09:45:07Z",
+            "2026-12-03T09:05:07Z",
+        ] {
+            let next = next_due(&stepped, cursor).unwrap().unwrap();
+            assert_eq!(next, utc(expected));
+            cursor = next;
+        }
+        let named = json!({
+            "schedule_type": "cron",
+            "cron": "0 0 0 * January-March/2 Tues-Thurs/2 2026-2030/2",
+            "timezone": "UTC"
+        });
+        let mut cursor = utc("2026-01-01T00:00:00Z");
+        for expected in [
+            "2026-01-06T00:00:00Z",
+            "2026-01-08T00:00:00Z",
+            "2026-01-13T00:00:00Z",
+        ] {
+            let next = next_due(&named, cursor).unwrap().unwrap();
+            assert_eq!(next, utc(expected));
+            cursor = next;
+        }
+        let question = json!({
+            "schedule_type": "cron", "cron": "0 0 0 ?/2 * ?", "timezone": "UTC"
+        });
+        assert_eq!(
+            next_due(&question, utc("2026-01-01T00:00:00Z")).unwrap(),
+            Some(utc("2026-01-03T00:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn calendar_keeps_year_limits_and_exhausted_schedules() {
+        let yearly = json!({
+            "schedule_type": "cron", "cron": "0 0 0 1 JAN *", "timezone": "UTC"
+        });
+        assert_eq!(
+            next_due(&yearly, utc("2099-01-01T00:00:00Z")).unwrap(),
+            Some(utc("2100-01-01T00:00:00Z"))
+        );
+        assert_eq!(
+            next_due(&yearly, utc("2100-01-01T00:00:00Z")).unwrap(),
+            None
+        );
+        for expression in ["0 0 0 1 JAN * 2026", "0 0 0 30 FEB *"] {
+            let data = json!({
+                "schedule_type": "cron", "cron": expression, "timezone": "UTC"
+            });
+            assert_eq!(next_due(&data, utc("2026-01-01T00:00:00Z")).unwrap(), None);
+        }
+        let leap_day = json!({
+            "schedule_type": "cron", "cron": "0 0 0 29 FEB *", "timezone": "UTC"
+        });
+        assert_eq!(
+            next_due(&leap_day, utc("2028-02-29T00:00:00Z")).unwrap(),
+            Some(utc("2032-02-29T00:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn calendar_rejects_syntax_outside_the_existing_contract() {
+        for expression in [
+            "0 0 0 * * 0",
+            "0 0 0 * * SAT-SUN",
+            "0 0 0 * * MON/2",
+            "0 0 0 * * 2-MON",
+            "0 0 0 L * *",
+            "0 0 0 * * MON#2",
+            "0 0 0 * * +MON",
+            "0 0 0 * * * 1969",
+            "0 0 0 * * * 2101",
+            "0 0 0 * * * 2100/2101",
+            "0 */0 * * * *",
+            "0 /2 * * * *",
+            "0 ? * * * *",
+        ] {
+            let data = json!({
+                "schedule_type": "cron", "cron": expression, "timezone": "UTC"
+            });
+            assert!(
+                next_due(&data, utc("2026-01-01T00:00:00Z")).is_err(),
+                "{expression}"
+            );
+        }
+    }
+
+    #[test]
+    fn calendar_rejects_whitespace_inside_fields() {
+        for expression in [
+            "0 /2 * * * * *",
+            "0 5 /20 9 * * *",
+            "0 0 0 * * MON -FRI",
+            "0 0 0 * * MON, FRI",
+        ] {
+            let data = json!({
+                "schedule_type": "cron", "cron": expression, "timezone": "UTC"
+            });
+            assert!(
+                next_due(&data, utc("2026-01-01T00:00:00Z")).is_err(),
+                "{expression}"
+            );
+        }
+    }
+
+    #[test]
+    fn calendar_skips_every_second_fold_occurrence_and_a_day_long_gap() {
+        let repeated = json!({
+            "schedule_type": "cron",
+            "cron": "0 * 1 * * *",
+            "timezone": "America/New_York"
+        });
+        for now in ["2026-11-01T05:59:00Z", "2026-11-01T06:00:00Z"] {
+            assert_eq!(
+                next_due(&repeated, utc(now)).unwrap(),
+                Some(utc("2026-11-02T06:00:00Z")),
+                "{now}"
+            );
+        }
+        let skipped_day = json!({
+            "schedule_type": "cron",
+            "cron": "0 30 0 * * *",
+            "timezone": "Pacific/Apia"
+        });
+        assert_eq!(
+            next_due(&skipped_day, utc("2011-12-29T10:30:00Z")).unwrap(),
+            Some(utc("2011-12-30T10:30:00Z"))
+        );
+    }
+
     #[tokio::test]
     async fn only_one_claim_wins_and_restart_preserves_uncertainty() {
         use rstrbot_store::Visibility;

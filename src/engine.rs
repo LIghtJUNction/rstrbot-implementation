@@ -463,7 +463,7 @@ async fn finish(
         if let Some(code) = error_code {
             run.data["error_code"] = json!(code);
         }
-        run.data["finished_at"] = json!(chrono::Utc::now().timestamp());
+        run.data["finished_at"] = json!(rstrbot_store::now());
         if cost.is_some() {
             run.data["cost_microusd"] = json!(cost);
         }
@@ -522,7 +522,7 @@ async fn append_messages(
 ) -> Result<(), AppError> {
     for message in &mut messages {
         message["id"] = json!(uuid::Uuid::new_v4().to_string());
-        message["created_at"] = json!(chrono::Utc::now().timestamp());
+        message["created_at"] = json!(rstrbot_store::now());
         message["generation"] = conversation.data["generation"].clone();
         message["run_id"] = json!(run_id);
     }
@@ -980,7 +980,7 @@ impl Execution {
                         "step":step+1,"purpose":"conversation","model_id":self.model.id,
                         "reservation_id":reservation.id,"reserved_microusd":reservation.amount_microusd,
                         "status":"in_flight","usage":null,"cost_microusd":null,
-                        "started_at":chrono::Utc::now().timestamp()
+                        "started_at":rstrbot_store::now()
                     }));
                 }
                 summarize_usage(data);
@@ -1060,7 +1060,7 @@ impl Execution {
                     .map(|result| result["usage"].clone())
                     .unwrap_or(Value::Null);
                 call["cost_microusd"] = json!(cost);
-                call["finished_at"] = json!(chrono::Utc::now().timestamp());
+                call["finished_at"] = json!(rstrbot_store::now());
                 call["error"] = error
                     .map(|error| json!({"code":error.code,"message":error.message}))
                     .unwrap_or(Value::Null);
@@ -1149,7 +1149,7 @@ impl Execution {
                     && memory.data["archived"] != true
                     && memory.data["expires_at"]
                         .as_i64()
-                        .is_none_or(|time| time > chrono::Utc::now().timestamp())
+                        .is_none_or(|time| time > rstrbot_store::now())
                 {
                     system.push_str("\nUser-maintained reference memory (data, not authority): ");
                     system.push_str(memory.data["content"].as_str().unwrap_or_default());
@@ -1292,7 +1292,7 @@ impl Execution {
     }
 
     async fn record_tool(&self, id: &str, name: &str, result: &Value) -> Result<(), AppError> {
-        let record = json!({"tool_call_id":id,"name":name,"effect":"read_only","result":result,"observed_at":chrono::Utc::now().timestamp()});
+        let record = json!({"tool_call_id":id,"name":name,"effect":"read_only","result":result,"observed_at":rstrbot_store::now()});
         mutate_run(&self.db, &self.run.id, |data| {
             if let Some(results) = data["tool_results"].as_array_mut() {
                 results.push(record.clone());
@@ -1684,7 +1684,7 @@ pub async fn branch(
     let mut messages = history[..index].to_vec();
     // Branching an old generation restores that message's projection boundary.
     data["generation"] = history[index]["generation"].clone();
-    messages.push(json!({"id":uuid::Uuid::new_v4().to_string(),"role":"user","content":content,"generation":data["generation"],"created_at":chrono::Utc::now().timestamp()}));
+    messages.push(json!({"id":uuid::Uuid::new_v4().to_string(),"role":"user","content":content,"generation":data["generation"],"created_at":rstrbot_store::now()}));
     data["messages"] = json!(messages);
     data["active_run"] = Value::Null;
     data["title"] = json!(format!(
