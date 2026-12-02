@@ -6,7 +6,7 @@ resolver = "2"
 name = "rstrbot"
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.94"
 description = "A private, multi-user workspace for conversations, tools and knowledge"
 license = "MIT"
 

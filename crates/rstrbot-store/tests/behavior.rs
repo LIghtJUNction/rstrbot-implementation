@@ -1,7 +1,7 @@
 //! The same suite runs against SQLite and PostgreSQL. Set
 //! RSTRBOT_TEST_DATABASE_URL to a disposable PG database; each test uses a unique
 //! schema, deliberately leaving it available for failure diagnosis.
-use rstrbot_store::{Error, Role, Store, User, Visibility};
+use rstrbot_store::{Error, ReservationReconciliationInput, Role, Store, User, Visibility};
 use serde_json::json;
 
 const PASSWORD: &str = "a correct horse battery staple";
@@ -16,7 +16,8 @@ async fn database_with_url() -> (Store, Option<tempfile::TempDir>, String) {
         sqlx::any::install_default_drivers();
         let pool = sqlx::AnyPool::connect(&url).await.unwrap();
         let schema = format!("rstrbot_test_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        // The identifier is a fixed prefix plus locally generated UUID hex.
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&pool)
             .await
             .unwrap();
@@ -774,11 +775,24 @@ async fn unknown_cost_reconciliation_is_serialized_redacted_and_backed_up() {
     assert!(first_page.has_more);
     assert_eq!(second_page.items.len(), 1);
     assert!(!second_page.has_more);
-    assert_ne!(first_page.items[0].id, second_page.items[0].id);
+    assert_ne!(
+        first_page.items[0].reservation.id,
+        second_page.items[0].reservation.id
+    );
     store.settle(&second_reservation.id, Some(0)).await.unwrap();
     assert!(matches!(
         store
-            .reconcile_reservation(&workspace, &in_flight.id, &alice.id, 0, 10, "invoice", true,)
+            .reconcile_reservation(
+                &workspace,
+                &in_flight.id,
+                &alice.id,
+                ReservationReconciliationInput {
+                    expected_revision: 0,
+                    actual_microusd: 10,
+                    source: "invoice",
+                    confirm_reported_cost: true,
+                },
+            )
             .await,
         Err(Error::Conflict)
     ));
@@ -790,10 +804,12 @@ async fn unknown_cost_reconciliation_is_serialized_redacted_and_backed_up() {
                 &workspace,
                 &in_flight.id,
                 &member.id,
-                0,
-                10,
-                "invoice",
-                true,
+                ReservationReconciliationInput {
+                    expected_revision: 0,
+                    actual_microusd: 10,
+                    source: "invoice",
+                    confirm_reported_cost: true,
+                },
             )
             .await,
         Err(Error::Forbidden)
@@ -809,10 +825,12 @@ async fn unknown_cost_reconciliation_is_serialized_redacted_and_backed_up() {
                     &workspace,
                     &in_flight.id,
                     &alice.id,
-                    0,
-                    amount,
-                    source,
-                    confirmed,
+                    ReservationReconciliationInput {
+                        expected_revision: 0,
+                        actual_microusd: amount,
+                        source,
+                        confirm_reported_cost: confirmed,
+                    },
                 )
                 .await,
             Err(Error::Invalid(_))
@@ -829,10 +847,12 @@ async fn unknown_cost_reconciliation_is_serialized_redacted_and_backed_up() {
                 &left_workspace,
                 &left_id,
                 &left_user,
-                0,
-                13,
-                "invoice",
-                true,
+                ReservationReconciliationInput {
+                    expected_revision: 0,
+                    actual_microusd: 13,
+                    source: "invoice",
+                    confirm_reported_cost: true,
+                },
             )
             .await
     });
@@ -846,10 +866,12 @@ async fn unknown_cost_reconciliation_is_serialized_redacted_and_backed_up() {
                 &right_workspace,
                 &right_id,
                 &right_user,
-                0,
-                13,
-                "invoice",
-                true,
+                ReservationReconciliationInput {
+                    expected_revision: 0,
+                    actual_microusd: 13,
+                    source: "invoice",
+                    confirm_reported_cost: true,
+                },
             )
             .await
     });
@@ -870,7 +892,17 @@ async fn unknown_cost_reconciliation_is_serialized_redacted_and_backed_up() {
     );
     assert!(matches!(
         store
-            .reconcile_reservation(&workspace, &in_flight.id, &admin.id, 0, 14, "invoice", true,)
+            .reconcile_reservation(
+                &workspace,
+                &in_flight.id,
+                &admin.id,
+                ReservationReconciliationInput {
+                    expected_revision: 0,
+                    actual_microusd: 14,
+                    source: "invoice",
+                    confirm_reported_cost: true,
+                },
+            )
             .await,
         Err(Error::Conflict)
     ));
@@ -880,10 +912,12 @@ async fn unknown_cost_reconciliation_is_serialized_redacted_and_backed_up() {
             &workspace,
             &in_flight.id,
             &admin.id,
-            1,
-            4,
-            "provider_adjustment",
-            true,
+            ReservationReconciliationInput {
+                expected_revision: 1,
+                actual_microusd: 4,
+                source: "provider_adjustment",
+                confirm_reported_cost: true,
+            },
         )
         .await
         .unwrap();
@@ -990,10 +1024,12 @@ async fn different_admin_reconciliations_and_budget_updates_share_workspace_lock
                 &left_workspace,
                 &left_id,
                 &left_user,
-                0,
-                13,
-                "invoice",
-                true,
+                ReservationReconciliationInput {
+                    expected_revision: 0,
+                    actual_microusd: 13,
+                    source: "invoice",
+                    confirm_reported_cost: true,
+                },
             )
             .await
     });
@@ -1007,10 +1043,12 @@ async fn different_admin_reconciliations_and_budget_updates_share_workspace_lock
                 &right_workspace,
                 &right_id,
                 &right_user,
-                0,
-                17,
-                "usage_receipt",
-                true,
+                ReservationReconciliationInput {
+                    expected_revision: 0,
+                    actual_microusd: 17,
+                    source: "usage_receipt",
+                    confirm_reported_cost: true,
+                },
             )
             .await
     });
@@ -1061,10 +1099,12 @@ async fn different_admin_reconciliations_and_budget_updates_share_workspace_lock
                 &reconcile_workspace,
                 &reconcile_id,
                 &reconcile_user,
-                0,
-                60,
-                "invoice",
-                true,
+                ReservationReconciliationInput {
+                    expected_revision: 0,
+                    actual_microusd: 60,
+                    source: "invoice",
+                    confirm_reported_cost: true,
+                },
             )
             .await
     });

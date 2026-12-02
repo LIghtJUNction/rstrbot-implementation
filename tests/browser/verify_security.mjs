@@ -384,15 +384,19 @@ try {
     assert.ok(!page.url().includes(verification));
     await screenshot('02-account-desktop');
     await page.setViewportSize({ width: 1440, height: 1700 });
-    await page.getByRole('button', { name: 'Change language / 切换语言', exact: true }).click();
+    await page.getByRole('button', { name: 'Change language', exact: true }).click();
+    assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
     await page.reload();
     await page.getByRole('heading', { name: 'Google 账号', exact: true }).waitFor();
     await screenshot('02b-account-full-desktop-zh');
-    await page.getByRole('button', { name: 'Change language / 切换语言', exact: true }).click();
+    await page.getByRole('button', { name: '切换语言', exact: true }).click();
+    assert.equal(await page.locator('html').getAttribute('lang'), 'en');
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.getByRole('button', { name: 'Light theme / 浅色主题', exact: true }).click();
+    await page.getByRole('button', { name: 'Switch to light theme', exact: true }).click();
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
     await screenshot('03-account-light-desktop');
-    await page.getByRole('button', { name: 'Dark theme / 深色主题', exact: true }).click();
+    await page.getByRole('button', { name: 'Switch to dark theme', exact: true }).click();
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
   });
 
   await check('a passkey can reauthenticate and cancelling replacement leaves both existing keys usable', async () => {
@@ -490,7 +494,8 @@ try {
   await check('320px account and navigation remain usable in Chinese and login exposes configured methods', async () => {
     await nav('Account & security');
     await page.setViewportSize({ width: 320, height: 900 });
-    await page.getByRole('button', { name: 'Change language / 切换语言', exact: true }).click();
+    await page.getByRole('button', { name: 'Change language', exact: true }).click();
+    assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
     await page.getByRole('heading', { name: '账号与安全', exact: true }).waitFor();
     await page.locator('.main-content').evaluate(element => element.scrollTo({ top: 0 }));
     await assertNoOverflow(); await screenshot('04-account-dark-320-zh');
@@ -498,7 +503,8 @@ try {
     await page.getByRole('navigation', { name: '主导航', exact: true }).getByRole('button', { name: '认证与邮件', exact: true }).scrollIntoViewIfNeeded();
     await assertNoOverflow(); await screenshot('05-navigation-dark-320-zh');
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: 'Change language / 切换语言', exact: true }).click();
+    await page.getByRole('button', { name: '切换语言', exact: true }).click();
+    assert.equal(await page.locator('html').getAttribute('lang'), 'en');
     await page.setViewportSize({ width: 1440, height: 1000 });
     await signOut();
     await page.getByRole('button', { name: 'Continue with Google', exact: true }).waitFor();
@@ -506,9 +512,11 @@ try {
     await assertNoOverflow(); await screenshot('06-login-dark-desktop');
     await page.setViewportSize({ width: 320, height: 900 });
     await assertNoOverflow(); await screenshot('07-login-dark-320');
-    await page.getByRole('button', { name: 'Light theme / 浅色主题', exact: true }).click();
+    await page.getByRole('button', { name: 'Switch to light theme', exact: true }).click();
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
     await screenshot('08-login-light-320');
-    await page.getByRole('button', { name: 'Dark theme / 深色主题', exact: true }).click();
+    await page.getByRole('button', { name: 'Switch to dark theme', exact: true }).click();
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
     await page.setViewportSize({ width: 1440, height: 1000 });
     await signInPasskey();
   });

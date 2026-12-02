@@ -1153,8 +1153,9 @@ pub(crate) async fn validate_restored_identities(tx: &mut Transaction<'_, Any>) 
             "backup email aliases or identity generation are inconsistent".into(),
         ));
     }
+    // Only these two static identity table names enter the SQL text.
     for table in ["auth_passkeys", "auth_google"] {
-        let exceeded: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM (SELECT user_id FROM {table} GROUP BY user_id HAVING COUNT(*) > 20) excessive"))
+        let exceeded: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM (SELECT user_id FROM {table} GROUP BY user_id HAVING COUNT(*) > 20) excessive")))
             .fetch_one(&mut **tx).await?;
         if exceeded != 0 {
             return Err(Error::Invalid(

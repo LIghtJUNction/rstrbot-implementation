@@ -22,7 +22,8 @@ async fn database() -> (Store, Option<tempfile::TempDir>, String) {
         sqlx::any::install_default_drivers();
         let pool = AnyPool::connect(&url).await.unwrap();
         let schema = format!("rstrbot_test_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        // The identifier is a fixed prefix plus locally generated UUID hex.
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&pool)
             .await
             .unwrap();
@@ -1200,7 +1201,8 @@ async fn schema_one_upgrades_without_losing_password_sessions_or_users() {
         "auth_google",
         "auth_passkeys",
     ] {
-        sqlx::query(&format!("DROP TABLE {table}"))
+        // Table names are fixed schema fixtures, never database or user input.
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
             .execute(&f.pool)
             .await
             .unwrap();

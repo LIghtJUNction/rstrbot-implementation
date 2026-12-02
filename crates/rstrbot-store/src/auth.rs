@@ -360,7 +360,8 @@ mod tests {
             sqlx::any::install_default_drivers();
             let pool = AnyPool::connect(&url).await.unwrap();
             let schema = format!("rstrbot_test_{}", uuid::Uuid::new_v4().simple());
-            sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            // The identifier is a fixed prefix plus locally generated UUID hex.
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
                 .execute(&pool)
                 .await
                 .unwrap();

@@ -269,11 +269,14 @@ impl Store {
         workspace: &str,
         reservation_id: &str,
         user: &str,
-        expected_revision: i64,
-        actual_microusd: i64,
-        source: &str,
-        confirm_reported_cost: bool,
+        input: ReservationReconciliationInput<'_>,
     ) -> Result<Reservation> {
+        let ReservationReconciliationInput {
+            expected_revision,
+            actual_microusd,
+            source,
+            confirm_reported_cost,
+        } = input;
         const MAX_AMOUNT: i64 = 9_007_199_254_740_991;
         if expected_revision < 0 {
             return Err(Error::Invalid("revision must be nonnegative".into()));

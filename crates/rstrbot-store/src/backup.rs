@@ -48,7 +48,8 @@ impl Store {
                 table.name,
                 table.columns[0].name
             );
-            let mut rows = sqlx::query(&sql).fetch(&mut *tx);
+            // Table and column identifiers come only from the static TABLES schema.
+            let mut rows = sqlx::query(sqlx::AssertSqlSafe(sql)).fetch(&mut *tx);
             let mut encoded = Vec::new();
             while let Some(row) = rows.try_next().await? {
                 if encoded.len() >= 250_000 {
@@ -160,7 +161,8 @@ impl Store {
                     .as_object()
                     .filter(|o| o.len() == table.columns.len())
                     .ok_or_else(|| Error::Invalid("invalid backup row".into()))?;
-                let mut query = sqlx::query(&sql);
+                // Identifiers come from TABLES; backup values remain bound parameters.
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
                 for column in table.columns {
                     let value = object
                         .get(column.name)

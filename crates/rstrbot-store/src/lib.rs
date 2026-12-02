@@ -252,6 +252,14 @@ pub struct Budget {
     pub unknown_reservations: i64,
 }
 
+/// One administrator's reported cost and the revision it was based on.
+pub struct ReservationReconciliationInput<'a> {
+    pub expected_revision: i64,
+    pub actual_microusd: i64,
+    pub source: &'a str,
+    pub confirm_reported_cost: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Reservation {
     pub id: String,
@@ -386,7 +394,7 @@ impl Store {
 
     async fn migrate(&self) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        for statement in SCHEMA {
+        for &statement in SCHEMA {
             sqlx::query(statement).execute(&mut *tx).await?;
         }
         sqlx::query(

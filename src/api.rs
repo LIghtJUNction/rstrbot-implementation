@@ -13,7 +13,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use rstrbot_store::{Resource, Role, Store, TokenSession, User, Visibility};
+use rstrbot_store::{
+    ReservationReconciliationInput, Resource, Role, Store, TokenSession, User, Visibility,
+};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -1238,10 +1240,12 @@ async fn reconcile_reservation(
                 &wid,
                 &id,
                 &user.id,
-                body.expected_revision,
-                body.actual_microusd,
-                &body.source,
-                body.confirm_reported_cost,
+                ReservationReconciliationInput {
+                    expected_revision: body.expected_revision,
+                    actual_microusd: body.actual_microusd,
+                    source: &body.source,
+                    confirm_reported_cost: body.confirm_reported_cost,
+                },
             )
             .await?,
     )?))
